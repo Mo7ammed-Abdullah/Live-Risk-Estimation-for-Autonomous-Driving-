@@ -20,11 +20,29 @@ Segmentation and depth are fine-tuned separately; the fusion has no trained para
 | Segmentation vs pseudo-labels | mIoU 0.568 |
 | Real objects found (3D boxes) | 89.4% |
 | Decision accuracy vs 3D boxes | 89.7% (max rule), 66.1% (base paper's mean rule), 68.9% (always "near") |
-| Speed (RTX 4060 laptop, 640x320) | about 13 FPS |
+| Speed (RTX 4060 laptop) | 4.7 FPS at 1600x900 (the resolution of all accuracy results); about 13 FPS at 640x320 (accuracy not measured at this size; tracking/TTC not timed) |
 
 In the ablation the decision depends mainly on class and image position; depth adds no accuracy.
 The segmentation labels are pseudo-labels (Mask2Former) and the 3D-box truth uses the same weights and formula as the system.
 Full numbers: `results/MAIN_RESULTS/`.
+
+## Paper results: fully automatic vs oracle, validation vs test
+Danger proxy: true time-to-collision along the camera axis < 4 s (from annotated trajectories; not a collision label).
+Same objects within each split (test 3,598, validation 1,376). Proximity and inverse distance are measured inside annotated boxes.
+
+| AUROC | Validation 0-20 m | Validation all | Test 0-20 m | Test all |
+|---|---|---|---|---|
+| Proximity risk (fixed formula) | 0.697 | 0.748 | 0.361 | 0.611 |
+| Inverse distance | 0.711 | 0.793 | 0.289 | 0.639 |
+| **Automatic TTC, 12 Hz (fully automatic, main result)** | 0.645 | 0.640 | 0.645 | 0.615 |
+| TTC inside annotated boxes (oracle upper bound) | 0.849 | 0.792 | 0.881 | 0.815 |
+
+- Static scores are unstable across drives (0-20 m: 0.70 on validation, 0.36 on test, where 69% of nearby non-dangerous objects keep a near-constant gap vs 6% on validation).
+- TTC inside annotated boxes ranks close-range danger better on both splits.
+- Automatic TTC gives an estimate for only 44% (test) / 53% (validation) of dangerous objects, so end to end it does not beat static scores. On the objects it does measure it ranks better: test 0.831 vs 0.671 (inverse distance), validation 0.877 vs 0.808.
+- Test 95% intervals (2,000 bootstrap resamples over 17 recording segments of the 2 test drives) do not cover variation between drives.
+- The test split was used repeatedly during development (no parameter was fitted on it): dropped methods were a learned fusion (0.47) and 2 Hz automatic TTC (0.48 originally; 0.493 when the final tracker is replayed on keyframes). The distance and threshold analyses are post hoc.
+- TTC values are local constant-velocity estimates, not calibrated collision predictions.
 
 ## Extra experiments (supervisor feedback; validation unless test is stated)
 | Idea | Script / option | Result |
@@ -32,7 +50,7 @@ Full numbers: `results/MAIN_RESULTS/`.
 | Focal + class-balanced loss for SegFormer | `train_seg.py --loss focal --cb_beta 0.9999999` | rare-class recall up (bicycle acc 0.70 -> 0.85), but risk mIoU 0.630 -> 0.599 and decision accuracy 79.5% -> 68.5% (both with pretrained depth); not adopted |
 | Distance-weighted depth loss | `train_depth.py --far_weight 3` | 50-80 m AbsRel 0.169 -> 0.156, 0-20 m 0.057 -> 0.066, decision accuracy unchanged (80.6% vs 80.3%); not adopted |
 | Learned fusion trained on time-to-collision labels | `build_ttc_labels.py`, `cache_fusion_features.py`, `train_fusion.py` | better on validation (1 drive) but no better than chance on test (AUROC 0.47); too few danger examples (72 objects, 7 drives) and labels partly caused by our own turning; not adopted |
-| Camera time-to-collision (two frames, existing models) | `build_motion_labels.py`, `estimate_ttc.py` | test: median TTC error 0.54 s within 20 m (1.16 s overall); finds objects reached within 4 s with AUROC 0.81 vs 0.61 for the fixed formula |
+| Camera time-to-collision (two frames, existing models) | `build_motion_labels.py`, `estimate_ttc.py` | test: median TTC error 0.54 s within 20 m (1.16 s overall); AUROC 0.815 vs 0.611 for the fixed formula. **Oracle setting:** object pixels and identity come from annotated nuScenes boxes (the fixed-formula score is also measured inside those boxes), so this is an upper bound, not the fully automatic system. Note: the validation files `results/ttc_val_p*.json` were scored with `--min_closing 1.0`, the test run with 0.5; with 0.5 the validation AUROC is 0.792 |
 | Automatic TTC (system finds and follows objects itself; shown in `run.py`) | `ttc_tracker.py`, `eval_auto_ttc.py`, `diag_auto_ttc.py` | test: AUROC 0.48 (chance) because only ~1 in 5 approaching objects gets a TTC at nuScenes' 2 frames/s; objects that do get one are ranked well (val AUROC 0.85). Predicted matching (added after the test run) raises coverage 26% -> 33% on val. Bottleneck: linking objects 0.5 s apart, segmentation misses beyond ~35 m, merged objects |
 | Automatic TTC at 12 Hz (also feeds the CAM_FRONT sweeps between keyframes) | `eval_auto_ttc_sweeps.py`, `replay_auto_ttc.py` | test: dangerous objects with a TTC 19% -> 43%, AP 0.37 -> 0.50, AUROC 0.49 -> 0.61, median error 1.23 -> 0.99 s (same tracker, 2 Hz vs 12 Hz; 0.8 s history chosen on val). Needs the sweeps in `dataset/sweeps/CAM_FRONT` (nuScenes camera blobs, part 1) |
 | Learned danger baselines on the same objects (true TTC < 4 s) | `learned_risk_baseline.py` (needs `cache/ttc_meas_<split>.json` for train/val/test from `estimate_ttc.py`) | test AUROC / AP: learned one-frame model 0.721 / 0.473 < box-based TTC (no training) 0.815 / 0.618 < learned two-frame model 0.895 / 0.813 (settings chosen on val, test once) |
